@@ -344,3 +344,31 @@ def test_rollout_shares_one_resampled_scenario_per_decision():
     first_seed = calls[0][1]
     second_seed = calls[env.num_drivers][1]
     assert first_seed != second_seed
+
+
+def test_clone_shares_immutable_config_keeps_map_rng_private():
+    env = make_env(TINY, seed=17)
+    _step_first_driver(env, n_steps=1)
+    src_map = env.simpy_env.map
+    src_map_rng = src_map.rng
+    src_points = dict(src_map.generated_points)
+    src_est = env.simpy_env.state.establishments[0]
+    src_catalog = src_est.catalog
+
+    copied = env.clone()
+    resampled = env.clone(future="resample", scenario_seed=42)
+
+    for cloned in (copied, resampled):
+        clone_map = cloned.simpy_env.map
+        assert clone_map is not src_map
+        assert clone_map.rng is not src_map_rng
+        assert clone_map.generated_points is not src_map.generated_points
+        assert clone_map.size is src_map.size or clone_map.size == src_map.size
+        clone_est = cloned.simpy_env.state.establishments[0]
+        assert clone_est is not src_est
+        assert clone_est.catalog is src_catalog
+
+    map_rng_before = rng_snapshot(env)["map"]
+    resampled.simpy_env.map.random_point(not_repeated=True)
+    assert rng_snapshot(env)["map"] == map_rng_before
+    assert src_map.generated_points == src_points

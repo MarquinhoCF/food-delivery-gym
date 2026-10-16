@@ -26,5 +26,18 @@ class RngFactory:
         child = self._seed_sequence.spawn(1)[0]
         return np.random.default_rng(child)
 
+    def next_n(self, n: int) -> list[np.random.Generator]:
+        """
+        Equivalente a chamar `next()` n vezes: `spawn(n)` uma vez produz os mesmos
+        filhos que `spawn(1)` repetido (contrato do NumPy SeedSequence).
+        """
+        if n < 0:
+            raise ValueError("n deve ser >= 0")
+        if n == 0:
+            return []
+        if n == 1:
+            return [self.next()]
+        return [np.random.default_rng(child) for child in self._seed_sequence.spawn(n)]
+
     def clone(self) -> "RngFactory":
         return RngFactory(seed_sequence=copy.deepcopy(self._seed_sequence))

@@ -366,8 +366,10 @@ def _reseed_clone_rngs(env: FoodDeliverySimpyEnv, scenario_seed: int) -> None:
     """Troca a fábrica e os RNGs do clone por um cenário independente do ambiente real."""
     factory = RngFactory(seed=scenario_seed)
     env.rng_factory = factory
-    for owner in _collect_rng_owners(env):
-        owner.rng = factory.next()
+    owners = _collect_rng_owners(env)
+    # spawn(n) ≡ spawn(1)×n na mesma ordem; um spawn só evita overhead no reseed do MCTS.
+    for owner, rng in zip(owners, factory.next_n(len(owners))):
+        owner.rng = rng
 
 
 def _resample_unrealized_demand(env: FoodDeliverySimpyEnv) -> dict[int, float | None]:
@@ -387,9 +389,35 @@ def _resample_unrealized_demand(env: FoodDeliverySimpyEnv) -> dict[int, float | 
 _MEMO_MISS = object()
 _RNG_PENDING = object()
 
+# Listas/tuplas de configuração criadas no setup e só lidas depois.
+# Compartilhar a identidade evita copiar o container; RNG nunca entra aqui.
+_IMMUTABLE_CONFIG_ATTRS = frozenset({
+    "prepare_time",
+    "operating_radius",
+    "production_capacity",
+    "items",
+})
+
+# Folhas imutáveis: devolve o mesmo objeto sem gravar no memo (ints pequenos
+# poluiriam o memo e o id() nem é estável entre processos de domínio).
+_LEAF_TYPES: set[type] = {
+    type(None), bool, int, float, str, bytes, complex, range, slice,
+}
+_pending = [np.generic]
+while _pending:
+    _scalar = _pending.pop()
+    _pending.extend(_scalar.__subclasses__())
+    if _scalar is not np.generic:
+        _LEAF_TYPES.add(_scalar)
+del _pending, _scalar
+
 
 def _share(obj: Any, memo: dict) -> Any:
     memo[id(obj)] = obj
+    return obj
+
+
+def _copy_leaf(obj: Any, memo: dict) -> Any:
     return obj
 
 
@@ -468,12 +496,28 @@ def _copy_numpy(obj: Any, memo: dict) -> Any:
         return _copy_ndarray(obj, memo)
     if isinstance(obj, (np.random.Generator, np.random.BitGenerator, np.random.SeedSequence)):
         return _defer_rng(obj, memo)
-    return _share(obj, memo)
+    return _copy_leaf(obj, memo)
+
+
+def _copy_map(obj: Any, memo: dict) -> Any:
+    """
+    Casca nova do mapa: size (int) é imutável e compartilhado; generated_points
+    e rng são sempre próprios do clone. Nunca compartilha a identidade do Map.
+    """
+    copied = type(obj).__new__(type(obj))
+    memo[id(obj)] = copied
+    copied.size = obj.size
+    src_points = obj.generated_points
+    copied.generated_points = dict(src_points)
+    memo[id(src_points)] = copied.generated_points
+    rng = getattr(obj, "rng", None)
+    copied.rng = _defer_rng(rng, memo) if rng is not None else None
+    return copied
 
 
 def _copy_domain(obj: Any, memo: dict) -> Any:
     if isinstance(obj, enum.Enum):
-        return _share(obj, memo)
+        return obj
     copied = type(obj).__new__(type(obj))
     memo[id(obj)] = copied
     dst = copied.__dict__
@@ -484,6 +528,16 @@ def _copy_domain(obj: Any, memo: dict) -> Any:
             if slots is not None:
                 slots.append((copied, key))
             continue
+        if key == "rng":
+            dst[key] = _defer_rng(value, memo) if value is not None else None
+            continue
+        value_type = type(value)
+        if value_type in _LEAF_TYPES or isinstance(value, enum.Enum):
+            dst[key] = value
+            continue
+        if key in _IMMUTABLE_CONFIG_ATTRS:
+            dst[key] = _share(value, memo)
+            continue
         dst[key] = _copy_graph(value, memo)
     return copied
 
@@ -493,15 +547,25 @@ def _copy_other(obj: Any, memo: dict) -> Any:
         copied = types.MethodType(obj.__func__, _copy_graph(obj.__self__, memo))
         memo[id(obj)] = copied
         return copied
-    module = type(obj).__module__
+    cls = type(obj)
+    module = cls.__module__
     if module == "numpy" or module.startswith("numpy."):
         return _copy_numpy(obj, memo)
     if module.startswith("food_delivery_gym.") and hasattr(obj, "__dict__"):
+        # Aquecimento do despacho: a 1ª vez classifica, as próximas vão ao dict.
+        if cls.__name__ == "GridMap" or module.endswith(".grid_map"):
+            _COPY_DISPATCH[cls] = _copy_map
+            return _copy_map(obj, memo)
+        if cls.__name__ == "Catalog" and module.endswith("establishment.catalog"):
+            # Catálogo + items só são lidos após o setup.
+            _COPY_DISPATCH[cls] = _share
+            return _share(obj, memo)
+        _COPY_DISPATCH[cls] = _copy_domain
         return _copy_domain(obj, memo)
     return copy.deepcopy(obj, memo)
 
 
-_COPY_DISPATCH = {
+_COPY_DISPATCH: dict[type, Any] = {
     list: _copy_list,
     dict: _copy_dict,
     tuple: _copy_tuple,
@@ -512,16 +576,8 @@ _COPY_DISPATCH = {
     types.BuiltinFunctionType: _share,
     types.BuiltinMethodType: _share,
 }
-for _atomic in (type(None), bool, int, float, str, bytes, complex, range, slice):
-    _COPY_DISPATCH[_atomic] = _share
-# np.generic em si não é o type() do valor; o escalar é float64, int64, etc.
-_pending = [np.generic]
-while _pending:
-    _scalar = _pending.pop()
-    _pending.extend(_scalar.__subclasses__())
-    if _scalar is not np.generic:
-        _COPY_DISPATCH[_scalar] = _share
-del _pending, _scalar
+for _atomic in _LEAF_TYPES:
+    _COPY_DISPATCH[_atomic] = _copy_leaf
 
 
 def _copy_graph(obj: Any, memo: dict) -> Any:
@@ -529,17 +585,22 @@ def _copy_graph(obj: Any, memo: dict) -> Any:
     Cópia do bundle com o mesmo contrato do deepcopy.
 
     Um id original aponta para um único objeto novo (ciclos inclusive).
-    Enum, tupla e escalar imutável que não mudam são os mesmos objetos,
-    como o copy.py faz. Escalar NumPy é o mesmo objeto. RNG numpy fica
-    sentinela. Ponteiro de SimPy em atributo de domínio vira None e é
-    anotado para o ambiente novo.
+    Folha imutável (escalar, enum, str) e config congelada (_IMMUTABLE_CONFIG_ATTRS,
+    Catalog) são o mesmo objeto. Map e todo dono de RNG ganham casca nova; o
+    Generator fica sentinela. Ponteiro de SimPy em atributo de domínio vira None
+    e é anotado para o ambiente novo.
     """
     if isinstance(obj, SimpyEnvironment):
         return None
+    obj_type = type(obj)
+    if obj_type in _LEAF_TYPES:
+        return obj
+    if isinstance(obj, enum.Enum):
+        return obj
     cached = memo.get(id(obj), _MEMO_MISS)
     if cached is not _MEMO_MISS:
         return cached
-    copier = _COPY_DISPATCH.get(type(obj))
+    copier = _COPY_DISPATCH.get(obj_type)
     if copier is not None:
         return copier(obj, memo)
     return _copy_other(obj, memo)

@@ -130,11 +130,14 @@ class FoodDeliverySimpyEnv(Environment):
 
     def step(self, render_mode=None):
         super().step()
+        # Clone de busca (MCTS/rollout): sem view e sem estatística de episódio.
+        if self.env_mode is EnvMode.HYPOTHETICAL:
+            return
         if render_mode == "human" and self.view is not None:
             self.view.render(self)
             if self.view.quited:
                 self.view.quit()
-        
+
         if self.env_mode.collects_episode_statistics() and self.last_time_step < self.now:
             self.update_statistics_variables()
             self.last_time_step = self.now
