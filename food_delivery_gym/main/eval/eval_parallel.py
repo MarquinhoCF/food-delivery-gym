@@ -49,6 +49,8 @@ class EpisodeJob:
     spec: EvalJobSpec
     episode_idx: int
     seed: int
+    # Quando True, não imprime progresso (quem chama loga por conta própria).
+    quiet: bool = False
 
 
 def derive_episode_seeds(seed: int | None, num_runs: int) -> list[int]:
@@ -112,10 +114,11 @@ def run_episode_job(job: EpisodeJob) -> dict[str, Any]:
 
     silence_eval_noise()
     idx = job.episode_idx + 1
-    print(
-        f"-> Iniciando episódio {idx} (pid={os.getpid()})...",
-        flush=True,
-    )
+    if not job.quiet:
+        print(
+            f"-> Iniciando episódio {idx} (pid={os.getpid()})...",
+            flush=True,
+        )
     t0 = time.perf_counter()
     try:
         env = create_eval_environment(
