@@ -3,7 +3,6 @@ from typing import Dict, List, Optional
 from food_delivery_gym.main.base.types import Coordinate, Number
 from food_delivery_gym.main.driver.driver import Driver
 from food_delivery_gym.main.driver.driver_status import DriverStatus
-from food_delivery_gym.main.environment.env_mode import EnvMode
 from food_delivery_gym.main.environment.food_delivery_simpy_env import FoodDeliverySimpyEnv
 from food_delivery_gym.main.events.driver_picked_up_order import DriverPickedUpOrder
 from food_delivery_gym.main.order.order import Order
@@ -136,7 +135,7 @@ class DynamicRouteDriver(Driver):
             
             if self._can_collect_next_respecting_windows(next_order, collected_orders):
                 # Calcula o impacto estimado da reordenação
-                if self.environment.env_mode != EnvMode.TRAINING:
+                if self.environment.env_mode.collects_episode_statistics():
                     time_impact, distance_impact = self._calculate_reordering_impact(next_order, collected_orders, RouteSegmentType.PICKUP)
                     self._record_reordering_event(next_order.order_id, time_impact, distance_impact, RouteSegmentType.PICKUP)
 
@@ -269,7 +268,7 @@ class DynamicRouteDriver(Driver):
             # Verifica se coletar o próximo respeita as janelas dos pedidos coletados
             if self._can_collect_next_respecting_windows(next_order, collected_orders):
                 # Calcula o impacto estimado da reordenação
-                if self.environment.env_mode != EnvMode.TRAINING:
+                if self.environment.env_mode.collects_episode_statistics():
                     time_impact, distance_impact = self._calculate_reordering_impact(next_order, collected_orders, RouteSegmentType.PICKUP)
                     self._record_reordering_event(next_order.order_id, time_impact, distance_impact, RouteSegmentType.PICKUP)
 

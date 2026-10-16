@@ -420,7 +420,7 @@ class FoodDeliveryGymEnv(Env):
             reward = self._calculate_reward(terminated, truncated)
             # print(f"reward: {reward}")
 
-            if (self.env_mode != EnvMode.TRAINING) and (terminated or truncated):
+            if self.env_mode.collects_episode_statistics() and (terminated or truncated):
                 self.last_simpy_env = self.simpy_env
 
             return observation, reward, terminated, truncated, info
@@ -449,13 +449,20 @@ class FoodDeliveryGymEnv(Env):
         *,
         future: Literal["copy", "resample"] = "copy",
         scenario_seed: int | None = None,
+        copy_events: bool = False,
     ) -> "FoodDeliveryGymEnv":
         """
         `future="copy"` reproduz o mesmo RNG (testes de trajetória).
         `future="resample"` reamostra o ruído ainda não realizado a partir de `scenario_seed`.
+        `copy_events=False` deixa o log de eventos só no ambiente real.
         """
         from food_delivery_gym.main.environment.env_clone import clone_gym_env
-        return clone_gym_env(self, future=future, scenario_seed=scenario_seed)
+        return clone_gym_env(
+            self,
+            future=future,
+            scenario_seed=scenario_seed,
+            copy_events=copy_events,
+        )
 
     def get_simpy_env(self):
         if self.last_simpy_env is not None:

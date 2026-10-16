@@ -8,7 +8,9 @@ Este módulo captura as esperas pendentes da fila SimPy, copia o estado do domí
 from __future__ import annotations
 
 import copy
+import enum
 import pickle
+import types
 from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Optional
@@ -18,6 +20,7 @@ from simpy.core import Environment as SimpyEnvironment
 from simpy.events import Initialize, Process, Timeout
 
 from food_delivery_gym.main.actors.resume import ResumeCursor
+from food_delivery_gym.main.environment.env_mode import EnvMode
 from food_delivery_gym.main.environment.food_delivery_simpy_env import FoodDeliverySimpyEnv
 from food_delivery_gym.main.generator.initial_generator import InitialGenerator
 from food_delivery_gym.main.generator.poisson_order_generator import PoissonOrderGenerator
@@ -46,6 +49,7 @@ PROCESS_RESUME_SPEC: dict[str, dict[str, Any]] = {
 }
 
 ENV_REF_ATTRS = ("_environment", "environment")
+_ENV_SLOTS = "env_slots"
 
 
 @dataclass
@@ -59,92 +63,6 @@ class WakeSpec:
     chain_names: list[str]
     object_ids: dict[str, int] = field(default_factory=dict)
     extras: dict[str, Any] = field(default_factory=dict)
-
-
-def _should_skip_walk(obj: Any) -> bool:
-    if obj is None or isinstance(obj, (int, float, str, bytes, bool, complex, np.generic)):
-        return True
-    if isinstance(obj, (np.ndarray, np.random.Generator, np.random.SeedSequence)):
-        return True
-    if isinstance(obj, SimpyEnvironment):
-        return True
-    if type(obj).__name__ == "generator":
-        return True
-    return False
-
-
-def _strip_simpy_refs(root: Any) -> list[tuple[Any, str, Any]]:
-    stripped: list[tuple[Any, str, Any]] = []
-    seen: set[int] = set()
-
-    def walk(obj: Any) -> None:
-        if _should_skip_walk(obj):
-            return
-        oid = id(obj)
-        if oid in seen:
-            return
-        seen.add(oid)
-
-        if isinstance(obj, (list, tuple, deque, set, frozenset)):
-            for item in obj:
-                walk(item)
-            return
-        if isinstance(obj, dict):
-            for key, value in obj.items():
-                walk(key)
-                walk(value)
-            return
-
-        data = getattr(obj, "__dict__", None)
-        if data is None:
-            return
-        for attr in ENV_REF_ATTRS:
-            if attr in data and isinstance(data[attr], SimpyEnvironment):
-                stripped.append((obj, attr, data[attr]))
-                data[attr] = None
-        for value in list(data.values()):
-            walk(value)
-
-    walk(root)
-    return stripped
-
-
-def _restore_stripped(stripped: list[tuple[Any, str, Any]]) -> None:
-    for obj, attr, value in stripped:
-        setattr(obj, attr, value)
-
-
-def _bind_new_env(root: Any, new_env: FoodDeliverySimpyEnv) -> None:
-    seen: set[int] = set()
-
-    def walk(obj: Any) -> None:
-        if _should_skip_walk(obj):
-            return
-        oid = id(obj)
-        if oid in seen:
-            return
-        seen.add(oid)
-
-        if isinstance(obj, (list, tuple, deque, set, frozenset)):
-            for item in obj:
-                walk(item)
-            return
-        if isinstance(obj, dict):
-            for key, value in obj.items():
-                walk(key)
-                walk(value)
-            return
-
-        data = getattr(obj, "__dict__", None)
-        if data is None:
-            return
-        for attr in ENV_REF_ATTRS:
-            if attr in data:
-                data[attr] = new_env
-        for value in list(data.values()):
-            walk(value)
-
-    walk(root)
 
 
 def _callback_owner_process(event) -> Optional[Process]:
@@ -466,11 +384,173 @@ def _resample_unrealized_demand(env: FoodDeliverySimpyEnv) -> dict[int, float | 
     return waits
 
 
+_MEMO_MISS = object()
+_RNG_PENDING = object()
+
+
+def _share(obj: Any, memo: dict) -> Any:
+    memo[id(obj)] = obj
+    return obj
+
+
+def _copy_list(obj: list, memo: dict) -> list:
+    copied: list = []
+    memo[id(obj)] = copied
+    for item in obj:
+        copied.append(_copy_graph(item, memo))
+    return copied
+
+
+def _copy_dict(obj: dict, memo: dict) -> dict:
+    copied: dict = {}
+    memo[id(obj)] = copied
+    for key, value in obj.items():
+        copied[_copy_graph(key, memo)] = _copy_graph(value, memo)
+    return copied
+
+
+def _copy_tuple(obj: tuple, memo: dict) -> tuple:
+    items = [_copy_graph(item, memo) for item in obj]
+    cached = memo.get(id(obj), _MEMO_MISS)
+    if cached is not _MEMO_MISS:
+        return cached
+    for old, new in zip(obj, items):
+        if old is not new:
+            return tuple(items)
+    return obj
+
+
+def _copy_deque(obj: deque, memo: dict) -> deque:
+    copied = deque(maxlen=obj.maxlen)
+    memo[id(obj)] = copied
+    for item in obj:
+        copied.append(_copy_graph(item, memo))
+    return copied
+
+
+def _copy_set(obj: set, memo: dict) -> set:
+    copied: set = set()
+    memo[id(obj)] = copied
+    for item in obj:
+        copied.add(_copy_graph(item, memo))
+    return copied
+
+
+def _copy_frozenset(obj: frozenset, memo: dict) -> frozenset:
+    copied = frozenset(_copy_graph(item, memo) for item in obj)
+    memo[id(obj)] = copied
+    return copied
+
+
+def _copy_ndarray(obj: np.ndarray, memo: dict) -> np.ndarray:
+    if obj.dtype == object:
+        copied = np.empty_like(obj)
+        memo[id(obj)] = copied
+        for index in np.ndindex(obj.shape):
+            copied[index] = _copy_graph(obj[index], memo)
+        return copied
+    copied = obj.copy()
+    memo[id(obj)] = copied
+    return copied
+
+
+def _defer_rng(obj: Any, memo: dict) -> Any:
+    """Não copia o Generator: resample troca por um fluxo novo e copy instala a foto."""
+    cached = memo.get(id(obj), _MEMO_MISS)
+    if cached is not _MEMO_MISS:
+        return cached
+    memo[id(obj)] = _RNG_PENDING
+    return _RNG_PENDING
+
+
+def _copy_numpy(obj: Any, memo: dict) -> Any:
+    if isinstance(obj, np.ndarray):
+        return _copy_ndarray(obj, memo)
+    if isinstance(obj, (np.random.Generator, np.random.BitGenerator, np.random.SeedSequence)):
+        return _defer_rng(obj, memo)
+    return _share(obj, memo)
+
+
+def _copy_domain(obj: Any, memo: dict) -> Any:
+    if isinstance(obj, enum.Enum):
+        return _share(obj, memo)
+    copied = type(obj).__new__(type(obj))
+    memo[id(obj)] = copied
+    dst = copied.__dict__
+    slots = memo.get(_ENV_SLOTS)
+    for key, value in obj.__dict__.items():
+        if key in ENV_REF_ATTRS and isinstance(value, SimpyEnvironment):
+            dst[key] = None
+            if slots is not None:
+                slots.append((copied, key))
+            continue
+        dst[key] = _copy_graph(value, memo)
+    return copied
+
+
+def _copy_other(obj: Any, memo: dict) -> Any:
+    if isinstance(obj, types.MethodType):
+        copied = types.MethodType(obj.__func__, _copy_graph(obj.__self__, memo))
+        memo[id(obj)] = copied
+        return copied
+    module = type(obj).__module__
+    if module == "numpy" or module.startswith("numpy."):
+        return _copy_numpy(obj, memo)
+    if module.startswith("food_delivery_gym.") and hasattr(obj, "__dict__"):
+        return _copy_domain(obj, memo)
+    return copy.deepcopy(obj, memo)
+
+
+_COPY_DISPATCH = {
+    list: _copy_list,
+    dict: _copy_dict,
+    tuple: _copy_tuple,
+    deque: _copy_deque,
+    set: _copy_set,
+    frozenset: _copy_frozenset,
+    types.FunctionType: _share,
+    types.BuiltinFunctionType: _share,
+    types.BuiltinMethodType: _share,
+}
+for _atomic in (type(None), bool, int, float, str, bytes, complex, range, slice):
+    _COPY_DISPATCH[_atomic] = _share
+# np.generic em si não é o type() do valor; o escalar é float64, int64, etc.
+_pending = [np.generic]
+while _pending:
+    _scalar = _pending.pop()
+    _pending.extend(_scalar.__subclasses__())
+    if _scalar is not np.generic:
+        _COPY_DISPATCH[_scalar] = _share
+del _pending, _scalar
+
+
+def _copy_graph(obj: Any, memo: dict) -> Any:
+    """
+    Cópia do bundle com o mesmo contrato do deepcopy.
+
+    Um id original aponta para um único objeto novo (ciclos inclusive).
+    Enum, tupla e escalar imutável que não mudam são os mesmos objetos,
+    como o copy.py faz. Escalar NumPy é o mesmo objeto. RNG numpy fica
+    sentinela. Ponteiro de SimPy em atributo de domínio vira None e é
+    anotado para o ambiente novo.
+    """
+    if isinstance(obj, SimpyEnvironment):
+        return None
+    cached = memo.get(id(obj), _MEMO_MISS)
+    if cached is not _MEMO_MISS:
+        return cached
+    copier = _COPY_DISPATCH.get(type(obj))
+    if copier is not None:
+        return copier(obj, memo)
+    return _copy_other(obj, memo)
+
+
 def clone_simpy_env(
     src: FoodDeliverySimpyEnv,
     *,
     future: Literal["copy", "resample"] = "copy",
     scenario_seed: int | None = None,
+    copy_events: bool = False,
 ) -> tuple[dict, FoodDeliverySimpyEnv]:
     if future not in ("copy", "resample"):
         raise ValueError("future deve ser 'copy' ou 'resample'")
@@ -480,8 +560,12 @@ def clone_simpy_env(
     # Captura um "retrato" de todos os processos SimPy pendentes (quem são, em que fase, quanto tempo falta)
     wakes = capture_wakes(src)
 
-    rng_states = _snapshot_rng_states(src) # Salva o estado interno dos RNGs numpy de cada "dono"
-    factory_seq = copy.deepcopy(src.rng_factory._seed_sequence) if src.rng_factory is not None else None # Copia a seed sequence da fábrica de RNGs
+    # copy precisa da foto para o replay. resample joga o estado fora e ressemeia.
+    resample = future == "resample"
+    rng_states = None if resample else _snapshot_rng_states(src)
+    factory_seq = None
+    if not resample and src.rng_factory is not None:
+        factory_seq = copy.deepcopy(src.rng_factory._seed_sequence)
 
     # Agrupa em um dict só as partes do estado do ambiente que precisam ser deep-copiadas
     bundle = {
@@ -490,21 +574,21 @@ def clone_simpy_env(
         "state": src._state,
         "core_events": src.core_events,
     }
-    # Generators/objetos SimPy dentro desse bundle guardam referências de volta para o SimpyEnvironment original.
-    # Essas referências não são deep-copiáveis, então são removidas
-    stripped = _strip_simpy_refs(bundle)
+    # Fora do grafo antes do strip e da cópia: o log só alimenta métrica.
+    # O clone começa com lista vazia; o ambiente real recupera a lista original.
+    saved_events = None
+    if not copy_events:
+        saved_events = src._state.events
+        src._state.events = []
 
-    memo: dict = {} # dicionário de deepcopy: mapeia id(objeto original) -> objeto copiado.
+    # Slots de _environment/environment anotados durante a cópia. O original não é mexido.
+    env_slots: list[tuple[Any, str]] = []
+    memo: dict = {_ENV_SLOTS: env_slots}
     try:
-        copied = copy.deepcopy(bundle, memo) # Faz a cópia profunda de fato do estado do domínio
+        copied = _copy_graph(bundle, memo)
     finally:
-        # Restaura as referências ao ambiente SimPy no objeto ORIGINAL (`src`), já que elas foram zeradas antes do deepcopy 
-        # e precisam voltar ao normal.
-        _restore_stripped(stripped)
-        # O deepcopy pode ter consumido o estado interno dos RNGs do original; aqui eles são recriados, garantindo que `src` 
-        # continue intacto.
-        for owner in _collect_rng_owners(src):
-            owner.rng = _clone_numpy_rng(rng_states[id(owner)])
+        if saved_events is not None:
+            src._state.events = saved_events
 
     # Cria um novo ambiente SimPy "vazio" (initialize=False evita já disparar a lógica normal de inicialização/agendamento, 
     # pois vamos montar o estado manualmente a partir do clone).
@@ -520,13 +604,12 @@ def clone_simpy_env(
     new_env._now = src.now
     new_env._state = copied["state"]
     new_env.core_events = copied["core_events"]
-    new_env.env_mode = src.env_mode
+    # resample é busca (rollout/MCTS): não herda EVALUATING e não mede estatística.
+    new_env.env_mode = EnvMode.HYPOTHETICAL if resample else src.env_mode
     new_env.last_time_step = src.last_time_step
 
-    # Agora que `new_env` existe, percorre toda a estrutura copiada e substitui as referências de ambiente (que foram zeradas 
-    # antes do deepcopy) apontando para o NOVO ambiente clonado, assim os objetos do domínio "sabem" que agora pertencem a 
-    # `new_env`, não a `src`.
-    _bind_new_env(copied, new_env)
+    for obj, key in env_slots:
+        obj.__dict__[key] = new_env
 
     # copy: mesmos bit-generators do instante da captura (replay determinístico).
     # resample: cenário hipotético, independente do fluxo que o ambiente real ainda vai consumir.
@@ -599,6 +682,7 @@ def clone_gym_env(
     *,
     future: Literal["copy", "resample"] = "copy",
     scenario_seed: int | None = None,
+    copy_events: bool = False,
 ):
     from food_delivery_gym.main.environment.food_delivery_gym_env import FoodDeliveryGymEnv
 
@@ -613,8 +697,15 @@ def clone_gym_env(
 
     # A partir daqui, o clone precisa de um SimPy Environment separado
     # Para não compartilhar a mesma referência
-    memo, new_simpy = clone_simpy_env(env.simpy_env, future=future, scenario_seed=scenario_seed)
+    memo, new_simpy = clone_simpy_env(
+        env.simpy_env,
+        future=future,
+        scenario_seed=scenario_seed,
+        copy_events=copy_events,
+    )
     cloned.simpy_env = new_simpy
+    if future == "resample":
+        cloned.env_mode = EnvMode.HYPOTHETICAL
     cloned.last_simpy_env = None
     cloned.render_mode = None
     cloned.order_generator_config = copy.deepcopy(env.order_generator_config)

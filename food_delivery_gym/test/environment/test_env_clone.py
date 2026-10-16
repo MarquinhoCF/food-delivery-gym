@@ -248,6 +248,49 @@ def test_resample_does_not_touch_source_future():
     assert rng_snapshot(cloned) != rng_before
 
 
+def _play(env, n_steps: int):
+    results = []
+    for step_idx in range(n_steps):
+        if env.current_order is None:
+            break
+        action = step_idx % env.num_drivers
+        obs, reward, terminated, truncated, _info = env.step(action)
+        order_id = None if env.current_order is None else env.current_order.order_id
+        results.append((obs, reward, terminated, truncated, env.simpy_env.now, order_id))
+        if terminated or truncated:
+            break
+    return results
+
+
+def _trajectory(results):
+    return [(reward, terminated, truncated, now, order_id) for _obs, reward, terminated, truncated, now, order_id in results]
+
+
+def test_resampled_steps_leave_source_matching_copy():
+    env = make_env(TINY, seed=11)
+    assert _future_arrivals(env), "o instante do clone ainda precisa ter demanda não realizada"
+
+    controle = env.clone()
+    reamostrado = env.clone(future="resample", scenario_seed=99)
+    assert _future_arrivals(reamostrado) != _future_arrivals(env)
+
+    resampled_results = _play(reamostrado, n_steps=4)
+    assert resampled_results
+
+    real_results = _play(env, n_steps=4)
+    control_results = _play(controle, n_steps=4)
+    assert len(real_results) == len(control_results) >= 1
+
+    for (obs_real, reward_real, term_real, trunc_real, now_real, order_real), (
+        obs_control, reward_control, term_control, trunc_control, now_control, order_control
+    ) in zip(real_results, control_results):
+        assert_obs_equal(obs_real, obs_control)
+        assert reward_real == pytest.approx(reward_control)
+        assert (term_real, trunc_real, now_real, order_real) == (term_control, trunc_control, now_control, order_control)
+
+    assert _trajectory(real_results) != _trajectory(resampled_results)
+
+
 def test_resample_same_seed_shares_scenario_and_diverges_across_seeds():
     env = make_env(TINY, seed=21)
     _step_first_driver(env, n_steps=1)
