@@ -17,7 +17,11 @@ from food_delivery_gym.main.route.delivery_route_segment import DeliveryRouteSeg
 from food_delivery_gym.main.route.pickup_route_segment import PickupRouteSegment
 from food_delivery_gym.main.route.route import Route
 from food_delivery_gym.main.environment.state_log import format_step_result
-from food_delivery_gym.main.statistics.simulation_stats import SimulationStats
+from food_delivery_gym.main.statistics.simulation_stats import (
+    SimulationStats,
+    load_eval_checkpoint,
+    write_eval_checkpoint,
+)
 from food_delivery_gym.main.statistics.boards.board import Board
 
 
@@ -256,40 +260,75 @@ class OptimizerGym(Optimizer, ABC):
         episode_seeds = derive_episode_seeds(seed, num_runs)
         wall_t0 = time.perf_counter()
 
-        stats = SimulationStats()
         # Hyperparâmetros: no caminho paralelo o self do pai ainda existe e
         # reflete a mesma configuração que os workers vão reconstruir.
         if num_workers <= 1:
-            self.prepare_episode(episode_seeds[0] if episode_seeds else seed)
+            first_seed = episode_seeds[0] if episode_seeds else seed
+            if first_seed is not None:
+                self.prepare_episode(first_seed)
         else:
             self._call_env_method("set_mode", EnvMode.EVALUATING)
-        stats.hyperparameters = self.get_hyperparameters()
+        hyperparameters = self.get_hyperparameters()
+
+        episodes_by_idx = load_eval_checkpoint(dir_path, episode_seeds)
+        missing = [i for i in range(num_runs) if i not in episodes_by_idx]
+        if episodes_by_idx:
+            print(
+                f"-> Checkpoint: {len(episodes_by_idx)}/{num_runs} episódio(s) "
+                f"já gravados; faltam {len(missing)}"
+            )
 
         print(f"=== {self.get_title()} | runs={num_runs} | seed={seed} ===")
 
-        if num_workers <= 1:
+        def _persist(idx: int, episode: dict) -> None:
+            episodes_by_idx[idx] = episode
+            write_eval_checkpoint(dir_path, episodes_by_idx, hyperparameters)
+            if save_individual_plots:
+                self._save_episode_plot(dir_path, idx, episode)
+
+        if missing and num_workers <= 1:
             self._run_simulations_serial(
-                num_runs=num_runs,
+                episode_indices=missing,
                 episode_seeds=episode_seeds,
-                stats=stats,
-                dir_path=dir_path,
-                save_individual_plots=save_individual_plots,
+                num_runs=num_runs,
+                on_episode=_persist,
             )
-        else:
+        elif missing:
             jobs = [
                 EpisodeJob(spec=eval_spec, episode_idx=i, seed=episode_seeds[i])
-                for i in range(num_runs)
+                for i in missing
             ]
-            results = run_episodes_parallel(jobs, num_workers=num_workers)
-            self._ingest_parallel_results(
-                results=results,
-                stats=stats,
-                dir_path=dir_path,
-                save_individual_plots=save_individual_plots,
+
+            def _on_complete(result: dict) -> None:
+                idx = result["episode_idx"]
+                if not result["ok"]:
+                    print(
+                        f"  ✗ Detalhe do erro na execução {idx + 1}:\n"
+                        f"{result['error']}"
+                    )
+                    return
+                _persist(idx, result["episode"])
+
+            run_episodes_parallel(
+                jobs, num_workers=num_workers, on_complete=_on_complete
             )
 
+        complete = all(i in episodes_by_idx for i in range(num_runs))
+        stats = SimulationStats()
+        stats.hyperparameters = hyperparameters
+        for i in range(num_runs):
+            if i in episodes_by_idx:
+                stats.register_episode_dict(episodes_by_idx[i])
         stats.finalize()
         stats.duration_seconds = time.perf_counter() - wall_t0
+
+        if not complete:
+            print(
+                f"-> Avaliação parcial em {dir_path}: "
+                f"{len(episodes_by_idx)}/{num_runs} episódio(s) "
+                f"(summary.json não gerado)"
+            )
+            return stats
 
         if save_mean_plots:
             try:
@@ -305,17 +344,28 @@ class OptimizerGym(Optimizer, ABC):
         )
         return stats
 
+    def _save_episode_plot(
+        self, dir_path: str, episode_idx: int, episode: dict
+    ) -> None:
+        try:
+            tmp = SimulationStats()
+            tmp._raw_episodes = [{} for _ in range(episode_idx)]
+            tmp.register_episode_dict(episode)
+            board: Board = tmp.get_episode_board(episode_idx=episode_idx)
+            board.save(dir_path)
+        except Exception as e:
+            print(f"  ⚠  generate_episode_stats_board falhou: {e}")
+
     def _run_simulations_serial(
         self,
-        num_runs: int,
+        episode_indices: list[int],
         episode_seeds: list[int],
-        stats: SimulationStats,
-        dir_path: str,
-        save_individual_plots: bool,
+        num_runs: int,
+        on_episode,
     ):
         import time
 
-        for i in range(num_runs):
+        for i in episode_indices:
             print(f"-> Execução {i + 1} de {num_runs}...")
             t0 = time.perf_counter()
             self.prepare_episode(episode_seeds[i])
@@ -340,7 +390,7 @@ class OptimizerGym(Optimizer, ABC):
             if run_ok:
                 simpy_env = self.gym_env.get_simpy_env()
                 orders_generated = self._call_env_method("get_num_orders_generated")
-                stats.register_episode(
+                episode = SimulationStats.snapshot_episode(
                     simpy_env=simpy_env,
                     reward=sum_reward,
                     length=ep_length,
@@ -349,43 +399,13 @@ class OptimizerGym(Optimizer, ABC):
                     seed=episode_seeds[i],
                     eval_seconds=eval_seconds,
                 )
-                episode_idx = len(stats._raw_episodes) - 1
                 print(
                     f"  Retorno = {sum_reward:.4f} | Passos = {ep_length} | "
                     f"SimPy t = {simpy_env.now} | Truncada = {was_truncated} | "
                     f"eval = {eval_seconds:.2f}s"
                 )
-                if save_individual_plots:
-                    try:
-                        board: Board = stats.get_episode_board(episode_idx=episode_idx)
-                        board.save(dir_path)
-                    except Exception as e:
-                        print(f"  ⚠  generate_episode_stats_board falhou: {e}")
+                on_episode(i, episode)
 
-    def _ingest_parallel_results(
-        self,
-        results: list[dict],
-        stats: SimulationStats,
-        dir_path: str,
-        save_individual_plots: bool,
-    ):
-        # Progresso já foi impresso em tempo real por run_episodes_parallel.
-        for result in results:
-            idx = result["episode_idx"]
-            if not result["ok"]:
-                print(f"  ✗ Detalhe do erro na execução {idx + 1}:\n{result['error']}")
-                continue
-
-            episode = result["episode"]
-            stats.register_episode_dict(episode)
-            episode_idx = len(stats._raw_episodes) - 1
-            if save_individual_plots:
-                try:
-                    board: Board = stats.get_episode_board(episode_idx=episode_idx)
-                    board.save(dir_path)
-                except Exception as e:
-                    print(f"  ⚠  generate_episode_stats_board falhou: {e}")
-    
     # ========================================================
     #     Escrita do cabeçalho do relatório
     # ========================================================

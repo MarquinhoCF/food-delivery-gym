@@ -126,14 +126,11 @@ def test_finalize_run_json(tmp_path: Path):
     assert data["spec"]["name"] == "timed_run"
 
 
-def test_agent_complete_and_layout(tmp_path: Path):
+def test_agent_dir_layout(tmp_path: Path):
     name = "skip_test"
     out = exp.agent_dir(name, 3, "simple", "random", runs_root=tmp_path)
     out.mkdir(parents=True)
-    assert not exp.agent_complete(out)
-
     np.savez_compressed(out / "metrics_data.npz", ep__rewards=np.array([1.0]))
-    assert exp.agent_complete(out)
 
     resolved = exp.resolve_agent_dir(tmp_path / name, 3, "simple", "random")
     assert resolved == out

@@ -192,11 +192,13 @@ def _terminate_executor(pool: ProcessPoolExecutor) -> None:
 def run_episodes_parallel(
     jobs: list[EpisodeJob],
     num_workers: int,
+    on_complete=None,
 ) -> list[dict[str, Any]]:
     """
-    Executa jobs em um ProcessPool e devolve resultados ordenados por episode_idx.
+    Executa jobs em um ProcessPool e devolve resultados na ordem dos jobs.
 
     Imprime progresso em tempo real a cada episódio concluído.
+    `on_complete(result)` é chamado no processo pai após cada future.
     Em Ctrl+C / SIGTERM, mata os workers imediatamente (não deixa órfãos).
     """
     if not jobs:
@@ -247,10 +249,12 @@ def run_episodes_parallel(
                     f"-> Concluído {done}/{total} (episódio {idx}): ERRO",
                     flush=True,
                 )
+            if on_complete is not None:
+                on_complete(result)
         pool.shutdown(wait=True)
     except BaseException:
         print("\n-> Interrompido — encerrando workers...")
         _terminate_executor(pool)
         raise
 
-    return [results[i] for i in range(total)]
+    return [results[job.episode_idx] for job in jobs]

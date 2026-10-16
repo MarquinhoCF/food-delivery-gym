@@ -114,6 +114,274 @@ def json_to_npz(json_path: str, npz_path: str) -> None:
     print(f"Convertido: {json_path} → {npz_path}")
 
 
+# Prefixos aninhados em get_episode_stats de drivers (ex.: reordering_*).
+_NESTED_DRIVER_PREFIXES = ("reordering",)
+
+_EPISODES_CSV_FIELDS = [
+    "episode",
+    "seed",
+    "reward",
+    "length",
+    "simpy_time",
+    "delivery_time",
+    "distance",
+    "orders_generated",
+    "truncated",
+    "eval_seconds",
+]
+
+
+def _nan_to_none(value):
+    if value is None:
+        return None
+    if isinstance(value, (float, np.floating)) and (math.isnan(value) or np.isnan(value)):
+        return None
+    return value
+
+
+def _unflatten_driver_metrics(flat: dict) -> dict:
+    out: dict = {}
+    for key, val in flat.items():
+        nested = False
+        for prefix in _NESTED_DRIVER_PREFIXES:
+            head = prefix + "_"
+            if key.startswith(head):
+                out.setdefault(prefix, {})[key[len(head):]] = _nan_to_none(val)
+                nested = True
+                break
+        if not nested:
+            out[key] = _nan_to_none(val)
+    return out
+
+
+def _atomic_replace(tmp_path: str, final_path: str) -> None:
+    os.replace(tmp_path, final_path)
+
+
+def write_eval_checkpoint(
+    dir_path: str,
+    episodes_by_idx: dict[int, dict],
+    hyperparameters: dict | None = None,
+) -> None:
+    """Grava checkpoint parcial (npz com ep__episode, depois csv), replace atômico."""
+    if not episodes_by_idx:
+        return
+
+    os.makedirs(dir_path, exist_ok=True)
+    ordered_idx = sorted(episodes_by_idx)
+    stats = SimulationStats()
+    if hyperparameters:
+        stats.hyperparameters = dict(hyperparameters)
+    for idx in ordered_idx:
+        stats.register_episode_dict(episodes_by_idx[idx])
+    stats.finalize()
+
+    arrays = stats._build_npz_arrays()
+    arrays["ep__episode"] = np.array(
+        [idx + 1 for idx in ordered_idx], dtype=np.int64
+    )
+
+    npz_path = os.path.join(dir_path, "metrics_data.npz")
+    # savez_compressed exige sufixo .npz; senão acrescenta outro .npz.
+    npz_tmp = os.path.join(dir_path, "metrics_data.writing.npz")
+    np.savez_compressed(npz_tmp, **arrays)
+    _atomic_replace(npz_tmp, npz_path)
+
+    csv_path = os.path.join(dir_path, "episodes.csv")
+    csv_tmp = os.path.join(dir_path, "episodes.writing.csv")
+    ep = stats.episodes
+    n = stats._num_runs
+    delivery = ep.get("delivery_time", [None] * n)
+    distance = ep.get("distance", [None] * n)
+    rewards = ep.get("rewards", [None] * n)
+    lengths = ep.get("lengths", [None] * n)
+    simpy_times = ep.get("simpy_times", [None] * n)
+    orders = ep.get("orders_generated", [None] * n)
+    truncated = ep.get("truncated", [False] * n)
+
+    with open(csv_tmp, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=_EPISODES_CSV_FIELDS)
+        writer.writeheader()
+        for row_i, idx in enumerate(ordered_idx):
+            raw = episodes_by_idx[idx]
+            eval_s = raw.get("eval_seconds")
+            writer.writerow({
+                "episode": idx + 1,
+                "seed": raw.get("seed"),
+                "reward": rewards[row_i] if row_i < len(rewards) else None,
+                "length": lengths[row_i] if row_i < len(lengths) else None,
+                "simpy_time": simpy_times[row_i] if row_i < len(simpy_times) else None,
+                "delivery_time": delivery[row_i] if row_i < len(delivery) else None,
+                "distance": distance[row_i] if row_i < len(distance) else None,
+                "orders_generated": orders[row_i] if row_i < len(orders) else None,
+                "truncated": bool(truncated[row_i]) if row_i < len(truncated) else False,
+                "eval_seconds": (
+                    round(float(eval_s), 4) if eval_s is not None else None
+                ),
+            })
+    _atomic_replace(csv_tmp, csv_path)
+
+
+def _read_episodes_csv_rows(csv_path: str) -> dict[int, dict]:
+    """episode (1-based) → row dict tipado."""
+    rows: dict[int, dict] = {}
+    with open(csv_path, encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if not row.get("episode"):
+                continue
+            ep_num = int(row["episode"])
+            seed_raw = row.get("seed")
+            eval_raw = row.get("eval_seconds")
+            rows[ep_num] = {
+                "seed": int(seed_raw) if seed_raw not in (None, "") else None,
+                "eval_seconds": (
+                    float(eval_raw) if eval_raw not in (None, "") else None
+                ),
+            }
+    return rows
+
+
+def _scalar_from_arr(arr, i: int):
+    if arr is None or i >= len(arr):
+        return None
+    return _nan_to_none(arr[i])
+
+
+def _episode_from_npz_row(
+    *,
+    raw,
+    row_i: int,
+    seed: int | None,
+    eval_seconds: float | None,
+    events_per_ep: list,
+) -> dict:
+    def ep_arr(key: str):
+        return raw[key] if key in raw.files else None
+
+    reward = _scalar_from_arr(ep_arr("ep__rewards"), row_i)
+    length = _scalar_from_arr(ep_arr("ep__lengths"), row_i)
+    simpy_time = _scalar_from_arr(ep_arr("ep__simpy_times"), row_i)
+    truncated_v = _scalar_from_arr(ep_arr("ep__truncated"), row_i)
+    orders = _scalar_from_arr(ep_arr("ep__orders_generated"), row_i)
+
+    drivers: dict[str, dict] = {}
+    establishments: dict[str, dict] = {}
+    for key in raw.files:
+        parts = key.split("__")
+        if parts[0] == "driver" and len(parts) == 3:
+            did, metric = parts[1], parts[2]
+            drivers.setdefault(did, {})[metric] = _scalar_from_arr(raw[key], row_i)
+        elif parts[0] == "establishment" and len(parts) == 3:
+            eid, metric = parts[1], parts[2]
+            establishments.setdefault(eid, {})[metric] = _scalar_from_arr(
+                raw[key], row_i
+            )
+
+    episode = {
+        "reward": float(reward) if reward is not None else 0.0,
+        "length": int(length) if length is not None else 0,
+        "simpy_time": float(simpy_time) if simpy_time is not None else 0.0,
+        "truncated": bool(truncated_v) if truncated_v is not None else False,
+        "orders_generated": int(orders) if orders is not None else 0,
+        "drivers": {
+            did: _unflatten_driver_metrics(metrics)
+            for did, metrics in drivers.items()
+        },
+        "establishments": {
+            eid: {k: _nan_to_none(v) for k, v in metrics.items()}
+            for eid, metrics in establishments.items()
+        },
+        "events": list(events_per_ep[row_i]) if row_i < len(events_per_ep) else [],
+    }
+    if seed is not None:
+        episode["seed"] = int(seed)
+    if eval_seconds is not None:
+        episode["eval_seconds"] = float(eval_seconds)
+    return episode
+
+
+def load_eval_checkpoint(
+    dir_path: str,
+    expected_seeds: list[int],
+) -> dict[int, dict]:
+    """
+    Carrega episódios confiáveis (presentes em csv e npz) indexados em 0-based.
+
+    Levanta ValueError se seed divergir ou se houver episódio >= len(expected_seeds).
+    """
+    dir_path = str(dir_path)
+    csv_path = os.path.join(dir_path, "episodes.csv")
+    npz_path = os.path.join(dir_path, "metrics_data.npz")
+    if not (os.path.isfile(csv_path) and os.path.isfile(npz_path)):
+        return {}
+
+    csv_rows = _read_episodes_csv_rows(csv_path)
+    if not csv_rows:
+        return {}
+
+    try:
+        raw = np.load(npz_path, allow_pickle=False)
+    except Exception as e:
+        print(f"⚠  Checkpoint npz ilegível em {npz_path}: {e}")
+        return {}
+
+    try:
+        if "ep__rewards" not in raw.files:
+            print(f"⚠  Checkpoint sem ep__rewards em {npz_path} — ignorado")
+            return {}
+
+        n_npz = len(raw["ep__rewards"])
+        if "ep__episode" in raw.files:
+            ep_nums = [int(x) for x in raw["ep__episode"]]
+            if len(ep_nums) != n_npz:
+                print(
+                    f"⚠  Checkpoint inconsistente (ep__episode vs séries) "
+                    f"em {dir_path} — ignorado"
+                )
+                return {}
+        else:
+            if len(csv_rows) != n_npz:
+                print(
+                    f"⚠  Checkpoint legado sem ep__episode e contagens "
+                    f"diferentes (csv={len(csv_rows)}, npz={n_npz}) "
+                    f"em {dir_path} — ignorado"
+                )
+                return {}
+            ep_nums = list(range(1, n_npz + 1))
+
+        events_per_ep = _flat_arrays_to_events(raw)
+        num_runs = len(expected_seeds)
+        completed: dict[int, dict] = {}
+
+        for row_i, ep_num in enumerate(ep_nums):
+            if ep_num not in csv_rows:
+                continue
+            idx = ep_num - 1
+            if idx < 0 or idx >= num_runs:
+                raise ValueError(
+                    f"Checkpoint em {dir_path}: episódio {ep_num} fora de "
+                    f"num_runs={num_runs}"
+                )
+            csv_seed = csv_rows[ep_num].get("seed")
+            expected = expected_seeds[idx]
+            if csv_seed is None or int(csv_seed) != int(expected):
+                raise ValueError(
+                    f"Checkpoint em {dir_path}: seed do episódio {ep_num} "
+                    f"é {csv_seed}, esperado {expected}"
+                )
+            completed[idx] = _episode_from_npz_row(
+                raw=raw,
+                row_i=row_i,
+                seed=csv_seed,
+                eval_seconds=csv_rows[ep_num].get("eval_seconds"),
+                events_per_ep=events_per_ep,
+            )
+        return completed
+    finally:
+        raw.close()
+
+
 # ════════════════════════════════════════════════════════════════════════
 #  Helpers internos
 # ════════════════════════════════════════════════════════════════════════
@@ -681,18 +949,6 @@ class SimulationStats:
     def _write_episodes_csv(self, dir_path: str) -> None:
         """Uma linha por execução com métricas de episódio, seed e duração."""
         path = os.path.join(dir_path, "episodes.csv")
-        fields = [
-            "episode",
-            "seed",
-            "reward",
-            "length",
-            "simpy_time",
-            "delivery_time",
-            "distance",
-            "orders_generated",
-            "truncated",
-            "eval_seconds",
-        ]
         ep = self.episodes
         n = self._num_runs
         delivery = ep.get("delivery_time", [None] * n)
@@ -713,7 +969,7 @@ class SimulationStats:
         ]
 
         with open(path, "w", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fields)
+            writer = csv.DictWriter(f, fieldnames=_EPISODES_CSV_FIELDS)
             writer.writeheader()
             for i in range(n):
                 writer.writerow({

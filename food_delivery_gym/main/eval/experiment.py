@@ -126,17 +126,29 @@ def agent_dir(
     return experiment_dir(name, runs_root) / f"obj_{objective}" / scenario / agent
 
 
-def agent_complete(dir_path: str | Path) -> bool:
-    """True se metrics_data.npz existe e abre com numpy.load."""
-    npz_path = Path(dir_path) / "metrics_data.npz"
-    if not npz_path.is_file():
+def eval_run_complete(
+    dir_path: str | Path,
+    num_runs: int,
+    seed: int | None,
+) -> bool:
+    """
+    True se csv+npz cobrem 1..num_runs com as seeds da sequência e
+    summary.json existe.
+    """
+    dir_path = Path(dir_path)
+    if not (dir_path / "summary.json").is_file():
         return False
+    from food_delivery_gym.main.eval.eval_parallel import derive_episode_seeds
+    from food_delivery_gym.main.statistics.simulation_stats import (
+        load_eval_checkpoint,
+    )
+
+    expected = derive_episode_seeds(seed, num_runs)
     try:
-        with np.load(npz_path, allow_pickle=False) as raw:
-            _ = list(raw.files)
-        return True
-    except Exception:
+        completed = load_eval_checkpoint(str(dir_path), expected)
+    except ValueError:
         return False
+    return all(i in completed for i in range(num_runs))
 
 
 def _validate_name(name: str) -> str:

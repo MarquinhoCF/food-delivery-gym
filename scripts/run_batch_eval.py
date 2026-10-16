@@ -367,7 +367,7 @@ def run_agents(
             exp.agent_dir(experiment_name, objective, scenario, variant.result_key)
         ) + "/"
 
-        if exp.agent_complete(output_dir):
+        if exp.eval_run_complete(output_dir, num_runs=num_runs, seed=seed):
             print(
                 f"\n=== Pulando {variant.spec.label} ({variant.result_key}) "
                 f"— já completo em {output_dir} ==="
