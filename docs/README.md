@@ -40,7 +40,9 @@ Este é o índice central da documentação. O [README principal](../README.md) 
 | [generate_boxplots](tools/generate-boxplots.md) | Boxplots comparativos |
 | [convert_metrics](tools/convert-metrics.md) | Conversão NPZ ↔ JSON |
 | [collect_terminal_cost](tools/collect-terminal-cost.md) | Coleta de custo terminal para rollout |
-| [fit_terminal_cost](tools/fit-terminal-cost.md) | Ajuste da regressão linear do custo terminal |
+| [fit_terminal_cost_linear](tools/fit-terminal-cost-linear.md) | Ajuste da regressão linear do custo terminal |
+| [fit_terminal_cost_mlp](tools/fit-terminal-cost-mlp.md) | Ajuste da MLP do custo terminal |
+| [compare_terminal_cost](tools/compare-terminal-cost.md) | Tabela de comparação dos aproximadores |
 | [visualize_rollout_decisions](tools/visualize-rollout-decisions.md) | Visualização de decisões do rollout |
 | [visualize_mcts_decisions](tools/visualize-mcts-decisions.md) | Visualização da árvore MCTS |
 

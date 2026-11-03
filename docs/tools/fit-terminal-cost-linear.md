@@ -1,9 +1,9 @@
-# Script `fit_terminal_cost`
+# Script `fit_terminal_cost_linear`
 
-Ajusta a regressão linear do custo terminal a partir de `samples.npz` gerados por [`collect_terminal_cost`](collect-terminal-cost.md). O artefato `linear_model.npz` é usado por `RolloutOptimizerGym` quando `terminal=model`.
+Ajusta a regressão linear do custo terminal a partir de `samples.npz` gerados por [`collect_terminal_cost`](collect-terminal-cost.md). O artefato `linear_model.npz` é usado por `RolloutOptimizerGym` quando `terminal=linear`. Também grava `linear_holdout.json` (R²/MSE no holdout por episódio).
 
 ```bash
-python -m scripts.fit_terminal_cost [opções]
+python -m scripts.fit_terminal_cost_linear [opções]
 ```
 
 ## Opções
@@ -19,7 +19,7 @@ python -m scripts.fit_terminal_cost [opções]
 ## Exemplo
 
 ```bash
-python -m scripts.fit_terminal_cost \
+python -m scripts.fit_terminal_cost_linear \
   --scenarios simple \
   --objectives 3 \
   --bases lowest \
@@ -31,6 +31,7 @@ python -m scripts.fit_terminal_cost \
 ```
 data/terminal_cost/<scenario>/obj_<N>/<base_key>/
   linear_model.npz
+  linear_holdout.json
 ```
 
-Consulte também [collect_terminal_cost](collect-terminal-cost.md).
+Consulte também [collect_terminal_cost](collect-terminal-cost.md), [fit_terminal_cost_mlp](fit-terminal-cost-mlp.md) e [compare_terminal_cost](compare-terminal-cost.md).

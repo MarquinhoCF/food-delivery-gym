@@ -92,7 +92,7 @@ def test_terminal_cost_uses_saved_model(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "food_delivery_gym.main.optimizer.terminal_cost.linear_model.DEFAULT_ROOT", tmp_path
     )
-    optimizer = _rollout(env, terminal_cost_mode="model")
+    optimizer = _rollout(env, terminal_cost_mode="linear")
     assert optimizer.terminal_cost_to_go(env) == pytest.approx(-42.0)
 
 
@@ -113,7 +113,7 @@ def test_terminal_cost_model_requires_saved_file(tmp_path, monkeypatch):
         "food_delivery_gym.main.optimizer.terminal_cost.linear_model.DEFAULT_ROOT", tmp_path
     )
     env = make_env(TINY, seed=5, reward_objective=3)
-    optimizer = _rollout(env, terminal_cost_mode="model")
+    optimizer = _rollout(env, terminal_cost_mode="linear")
     with pytest.raises(FileNotFoundError, match="Modelo de custo terminal não encontrado"):
         optimizer.terminal_cost_to_go(env)
 
@@ -126,6 +126,6 @@ def test_terminal_cost_model_rejects_alpha_mismatch(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "food_delivery_gym.main.optimizer.terminal_cost.linear_model.DEFAULT_ROOT", tmp_path
     )
-    optimizer = _rollout(env, terminal_cost_mode="model")
+    optimizer = _rollout(env, terminal_cost_mode="linear")
     with pytest.raises(ValueError, match="alpha incompatível"):
         optimizer.terminal_cost_to_go(env)

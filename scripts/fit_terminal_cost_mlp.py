@@ -1,5 +1,4 @@
 import argparse
-import re
 import time
 from pathlib import Path
 
@@ -7,21 +6,25 @@ import numpy as np
 
 from food_delivery_gym.main.environment.food_delivery_gym_env import FoodDeliveryGymEnv
 from food_delivery_gym.main.optimizer import catalog
-from food_delivery_gym.main.optimizer.terminal_cost.linear_model import (
-    DEFAULT_ROOT,
-    fit_linear_model,
-    save_linear_model,
+from food_delivery_gym.main.optimizer.terminal_cost.holdout import write_holdout_json
+from food_delivery_gym.main.optimizer.terminal_cost.linear_model import DEFAULT_ROOT
+from food_delivery_gym.main.optimizer.terminal_cost.mlp_model import (
+    fit_mlp_full,
+    fit_mlp_model,
+    mlp_holdout_path,
+    mlp_model_path,
 )
+from food_delivery_gym.main.optimizer.terminal_cost.nn_train import HOLDOUT_SEED
 from food_delivery_gym.main.scenarios import get_all_scenarios
 from scripts.collect_terminal_cost import expand_variants
+from scripts.fit_terminal_cost_linear import discover_samples
 
 ALL_SCENARIOS = get_all_scenarios()
-_OBJ_RE = re.compile(r"^obj_(\d+)$")
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Ajusta a regressão linear do custo terminal a partir de samples.npz.",
+        description="Ajusta a MLP do custo terminal a partir de samples.npz.",
         formatter_class=argparse.RawTextHelpFormatter,
     )
     parser.add_argument(
@@ -72,64 +75,33 @@ def parse_args():
     return parser.parse_args()
 
 
-def parse_sample_path(path: Path, root: Path) -> tuple[str, int, str] | None:
-    """Extrai (scenario, objective, base_key) de .../scenario/obj_N/base_key/samples.npz."""
-    try:
-        relative = path.relative_to(root)
-    except ValueError:
-        return None
-    if len(relative.parts) != 4 or relative.name != "samples.npz":
-        return None
-    scenario, obj_dir, base_key, _ = relative.parts
-    match = _OBJ_RE.match(obj_dir)
-    if match is None:
-        return None
-    return scenario, int(match.group(1)), base_key
-
-
-def discover_samples(
-    root: Path,
-    scenarios: list[str] | None,
-    objectives: list[int] | None,
-    base_keys: set[str] | None,
-) -> list[tuple[Path, str, int, str]]:
-    found: list[tuple[Path, str, int, str]] = []
-    for path in sorted(root.rglob("samples.npz")):
-        parsed = parse_sample_path(path, root)
-        if parsed is None:
-            continue
-        scenario, objective, base_key = parsed
-        if scenarios is not None and scenario not in scenarios:
-            continue
-        if objectives is not None and objective not in objectives:
-            continue
-        if base_keys is not None and base_key not in base_keys:
-            continue
-        found.append((path, scenario, objective, base_key))
-    return found
-
-
-def r_squared(features: np.ndarray, returns: np.ndarray, coef: np.ndarray, mean: np.ndarray, std: np.ndarray) -> float:
-    standardized = (features - mean) / std
-    predictions = coef[0] + standardized @ coef[1:]
-    residual = returns - predictions
-    total = returns - returns.mean()
-    return float(1.0 - (residual @ residual) / max((total @ total), 1e-12))
-
-
-def fit_one(samples_file: Path, scenario: str, objective: int, base_key: str) -> tuple[Path, int, float]:
+def fit_one(samples_file: Path, scenario: str, objective: int, base_key: str, root: Path):
     with np.load(samples_file) as data:
         features = np.asarray(data["features"], dtype=np.float64)
         returns = np.asarray(data["returns"], dtype=np.float64)
+        episode_id = np.asarray(data["episode_id"])
         alpha = float(data["alpha"])
 
-    coef, mean, std = fit_linear_model(features, returns)
-    out_model = samples_file.with_name("linear_model.npz")
-    save_linear_model(
-        out_model, coef, mean, std,
-        alpha=alpha, scenario=scenario, objective=objective, base_key=base_key,
+    _, metrics = fit_mlp_model(
+        features, returns, episode_id, alpha=alpha, seed=HOLDOUT_SEED
     )
-    return out_model, len(returns), r_squared(features, returns, coef, mean, std)
+    write_holdout_json(
+        mlp_holdout_path(scenario, objective, base_key, root),
+        scenario=scenario,
+        objective=objective,
+        base_key=base_key,
+        model="mlp",
+        n_train=metrics["n_train"],
+        n_test=metrics["n_test"],
+        r2=metrics["r2"],
+        mse=metrics["mse"],
+        alpha=alpha,
+    )
+
+    model = fit_mlp_full(features, returns, episode_id, alpha=alpha, seed=HOLDOUT_SEED)
+    out_model = mlp_model_path(scenario, objective, base_key, root)
+    model.save(out_model, scenario=scenario, objective=objective, base_key=base_key)
+    return out_model, len(returns), metrics["r2"]
 
 
 def main():
@@ -146,14 +118,15 @@ def main():
     if not samples:
         raise SystemExit(f"Nenhum samples.npz encontrado em {root}")
 
-    print(f"Ajustando {len(samples)} variante(s) em {root}\n")
+    print(f"Ajustando MLP em {len(samples)} variante(s) em {root}\n")
     for samples_file, scenario, objective, base_key in samples:
         start = time.perf_counter()
-        out_model, n, score = fit_one(samples_file, scenario, objective, base_key)
+        out_model, n, holdout_r2 = fit_one(samples_file, scenario, objective, base_key, root)
         elapsed = time.perf_counter() - start
+        holdout_str = "n/a" if holdout_r2 is None else f"{holdout_r2:.4f}"
         print(
             f"[{scenario} | obj {objective} | {base_key}] "
-            f"{n} amostras, R²={score:.4f}, {elapsed:.1f}s -> {out_model}"
+            f"{n} amostras, R²_holdout={holdout_str}, {elapsed:.1f}s -> {out_model}"
         )
 
 

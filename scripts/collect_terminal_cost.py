@@ -1,3 +1,11 @@
+import argparse
+import time
+from importlib.resources import files
+from pathlib import Path
+
+import numpy as np
+
+from food_delivery_gym.main.environment.env_mode import EnvMode
 from food_delivery_gym.main.environment.food_delivery_gym_env import FoodDeliveryGymEnv
 from food_delivery_gym.main.optimizer import catalog
 from food_delivery_gym.main.optimizer.terminal_cost.features import FEATURE_NAMES, extract_features
@@ -113,23 +121,21 @@ def expand_variants(
 
 
 def run_episode(env: FoodDeliveryGymEnv, optimizer, seed: int, alpha: float):
-    """Roda um episódio da base e retorna (features, observações, recompensas, retornos)."""
+    """Roda um episódio da base e retorna (features, recompensas, retornos)."""
     obs, _ = env.reset(seed=seed)
     features: list[np.ndarray] = []
-    raw_obs: list[dict] = []
     rewards: list[float] = []
 
     terminated = truncated = False
     while not (terminated or truncated):
         features.append(extract_features(env))
-        raw_obs.append(obs)
 
         order = env.get_current_order()
         action = optimizer.assign_driver_to_order(obs, order)
         obs, reward, terminated, truncated, _ = env.step(action)
         rewards.append(float(reward))
 
-    return features, raw_obs, rewards, discounted_returns(rewards, alpha)
+    return features, rewards, discounted_returns(rewards, alpha)
 
 
 def collect_variant(
@@ -149,11 +155,10 @@ def collect_variant(
     all_episode_ids: list[np.ndarray] = []
     all_steps: list[np.ndarray] = []
     all_seeds: list[np.ndarray] = []
-    obs_stacks: dict[str, list[np.ndarray]] = defaultdict(list)
 
     for episode_id in range(episodes):
         episode_seed = int(seed_rng.integers(0, 2**31 - 1))
-        features, raw_obs, rewards, returns = run_episode(env, optimizer, episode_seed, alpha)
+        features, rewards, returns = run_episode(env, optimizer, episode_seed, alpha)
         if not rewards:
             continue
 
@@ -163,8 +168,6 @@ def collect_variant(
         all_episode_ids.append(np.full(n, episode_id, dtype=np.int64))
         all_steps.append(np.arange(n, dtype=np.int64))
         all_seeds.append(np.full(n, episode_seed, dtype=np.int64))
-        for key in raw_obs[0]:
-            obs_stacks[f"obs_{key}"].append(np.stack([step_obs[key] for step_obs in raw_obs]))
 
     if not all_features:
         raise RuntimeError(f"Nenhuma decisão coletada para base={base} objetivo={objective}")
@@ -178,8 +181,6 @@ def collect_variant(
         "seed": np.concatenate(all_seeds),
         "alpha": np.float64(alpha),
     }
-    for key, chunks in obs_stacks.items():
-        dataset[key] = np.concatenate(chunks)
     return dataset
 
 

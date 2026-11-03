@@ -114,7 +114,7 @@ def parse_args():
         metavar="SPEC",
         help=(
             "Variante explícita de rollout (repetível). Formato key=value,...\n"
-            "Chaves: base, cost, horizon, alpha, terminal (0|model).\n"
+            "Chaves: base, cost, horizon, alpha, terminal (0|linear|mlp).\n"
             f"Defaults: base={optimizer_catalog.DEFAULT_ROLLOUT_BASE}, "
             f"horizon={optimizer_catalog.DEFAULT_ROLLOUT_HORIZON}, "
             f"alpha={optimizer_catalog.DEFAULT_ROLLOUT_ALPHA}, "

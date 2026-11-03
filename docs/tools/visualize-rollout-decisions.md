@@ -48,4 +48,4 @@ python -m scripts.visualize_rollout_decisions \
 
 Com `--from-json`, o PNG vai para a pasta do JSON (ou `--out-dir` se passado).
 
-Consulte também [visualize_mcts_decisions](visualize-mcts-decisions.md), [collect_terminal_cost](collect-terminal-cost.md), [fit_terminal_cost](fit-terminal-cost.md) e [test_runner](test-runner.md).
+Consulte também [visualize_mcts_decisions](visualize-mcts-decisions.md), [collect_terminal_cost](collect-terminal-cost.md), [fit_terminal_cost_linear](fit-terminal-cost-linear.md) e [test_runner](test-runner.md).

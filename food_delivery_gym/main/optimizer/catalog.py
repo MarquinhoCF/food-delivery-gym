@@ -55,8 +55,8 @@ DEFAULT_MCTS_MAX_OUTCOMES = 1
 DEFAULT_MCTS_MAX_EXPANDED_ACTIONS: int | None = None
 DEFAULT_MCTS_EXPANSION_ORDER = "immediate"
 MCTS_EXPANSION_ORDER_CHOICES = ("immediate", "heuristic")
-TERMINAL_COST_MODES = ("0", "model")
-TerminalCostMode = Literal["0", "model"]
+TERMINAL_COST_MODES = ("0", "linear", "mlp")
+TerminalCostMode = Literal["0", "linear", "mlp"]
 MCTSExpansionOrder = Literal["immediate", "heuristic"]
 
 Builder = Callable[..., OptimizerGym]
@@ -625,7 +625,7 @@ def rollout_result_key(
 
 
 _ROLLOUT_RESULT_KEY_RE = re.compile(
-    r"^rollout_(.+)_h(\d+|inf)_a([0-9p]+)_tc(0|model)$"
+    r"^rollout_(.+)_h(\d+|inf)_a([0-9p]+)_tc(0|linear|mlp)$"
 )
 _LEGACY_ROLLOUT_RESULT_KEY_RE = re.compile(r"^rollout_(.+)$")
 
@@ -676,9 +676,8 @@ def rollout_result_label(spec: RolloutVariantSpec, *, short: bool = False) -> st
         base = get(variant.base_optimizer)
         base_label = base.short_label if short else base.label
     horizon_str = "inf" if variant.horizon is None else str(variant.horizon)
-    tc_str = "0" if variant.terminal == "0" else "model"
     return (
-        f"Rollout ({base_label}, H={horizon_str}, α={variant.alpha:g}, TC={tc_str})"
+        f"Rollout ({base_label}, H={horizon_str}, α={variant.alpha:g}, TC={variant.terminal})"
     )
 
 
@@ -823,7 +822,7 @@ def mcts_result_key(
 
 
 _MCTS_RESULT_KEY_RE = re.compile(
-    r"^mcts_(.+)_h(\d+|inf)_a([0-9p]+)_tc(0|model)"
+    r"^mcts_(.+)_h(\d+|inf)_a([0-9p]+)_tc(0|linear|mlp)"
     r"_i(\d+)_ew([0-9p]+)_d(\d+)_o(\d+)(?:_maxexp(\d+))?(?:_ordheur)?$"
 )
 
@@ -880,14 +879,13 @@ def mcts_result_label(spec: MCTSVariantSpec, *, short: bool = False) -> str:
         base = get(variant.base_optimizer)
         base_label = base.short_label if short else base.label
     horizon_str = "inf" if variant.horizon is None else str(variant.horizon)
-    tc_str = "0" if variant.terminal == "0" else "model"
     maxexp_str = (
         "all"
         if variant.max_expanded_actions is None
         else str(variant.max_expanded_actions)
     )
     return (
-        f"MCTS ({base_label}, H={horizon_str}, α={variant.alpha:g}, TC={tc_str}, "
+        f"MCTS ({base_label}, H={horizon_str}, α={variant.alpha:g}, TC={variant.terminal}, "
         f"i={variant.iterations}, ew={variant.exploration_weight:g}, "
         f"d={variant.resolved_depth()}, o={variant.max_outcomes}, maxexp={maxexp_str}, "
         f"ord={variant.expansion_order})"

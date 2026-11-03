@@ -117,7 +117,7 @@ def main():
         metavar="SPEC",
         help=(
             "Variante de rollout (mesmo formato do run_batch_eval). "
-            "Formato: base=...,cost=...,horizon=...,alpha=...,terminal=0|model. "
+            "Formato: base=...,cost=...,horizon=...,alpha=...,terminal=0|linear|mlp. "
             f"Defaults: base={optimizer_catalog.DEFAULT_ROLLOUT_BASE}, "
             f"horizon={optimizer_catalog.DEFAULT_ROLLOUT_HORIZON}, "
             f"alpha={optimizer_catalog.DEFAULT_ROLLOUT_ALPHA}, "
@@ -131,7 +131,7 @@ def main():
         metavar="SPEC",
         help=(
             "Variante de MCTS (mesmo formato do run_batch_eval). "
-            "Formato: base=...,cost=...,horizon=...,alpha=...,terminal=0|model,"
+            "Formato: base=...,cost=...,horizon=...,alpha=...,terminal=0|linear|mlp,"
             "iterations=...,exploration_weight=...,depth=...,"
             "max_outcomes=...,max_expanded_actions=...,expansion_order=.... "
             f"Defaults: base={optimizer_catalog.DEFAULT_ROLLOUT_BASE}, "

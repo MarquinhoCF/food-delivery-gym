@@ -96,7 +96,7 @@ python -m scripts.test_runner --mode auto --optimizer rollout \
 
 python -m scripts.run_batch_eval --name rollout_smoke --agents rollout --no-rl \
   --rollout base=lowest,cost=route,horizon=5,terminal=0 \
-  --rollout base=nearest,horizon=10,terminal=model
+  --rollout base=nearest,horizon=10,terminal=linear
 ```
 
 ### Nome da pasta de resultado
@@ -112,12 +112,12 @@ Exemplos:
 | Spec | `result_key` |
 |------|----------------|
 | `base=nearest,horizon=5,alpha=0.9,terminal=0` | `rollout_nearest_driver_h5_a0p9_tc0` |
-| `base=lowest,cost=route,horizon=10,alpha=0.9,terminal=model` | `rollout_lowest_route_cost_h10_a0p9_tcmodel` |
+| `base=lowest,cost=route,horizon=10,alpha=0.9,terminal=linear` | `rollout_lowest_route_cost_h10_a0p9_tclinear` |
 | `base=lowest,cost=weighted_score,horizon=inf,terminal=0` | `rollout_lowest_weighted_score_hinf_a0p9_tc0` |
 
 Pastas antigas só com `rollout_<base_variant>` ainda são reconhecidas (defaults de horizonte/alpha/terminal).
 
-Calibração do modo `terminal=model`: [collect_terminal_cost](../tools/collect-terminal-cost.md) e [fit_terminal_cost](../tools/fit-terminal-cost.md).  
+Calibração do modo `terminal=linear`: [collect_terminal_cost](../tools/collect-terminal-cost.md) e [fit_terminal_cost_linear](../tools/fit-terminal-cost-linear.md).  
 Visualização de decisões: [visualize_rollout_decisions](../tools/visualize-rollout-decisions.md), [visualize_mcts_decisions](../tools/visualize-mcts-decisions.md).
 
 ## MCTS

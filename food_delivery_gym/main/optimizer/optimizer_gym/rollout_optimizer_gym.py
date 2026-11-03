@@ -11,7 +11,8 @@ from food_delivery_gym.main.optimizer.optimizer_gym.optmizer_gym import (
 from food_delivery_gym.main.optimizer.optimizer_gym.nearest_driver_optimizer_gym import NearestDriverOptimizerGym
 from food_delivery_gym.main.route.route import Route
 
-TerminalCostMode = Literal["0", "model"]
+TerminalCostMode = Literal["0", "linear", "mlp"]
+_TERMINAL_COST_MODES = ("0", "linear", "mlp")
 
 
 def _coord_to_list(coord) -> list[float]:
@@ -64,15 +65,15 @@ class RolloutOptimizerGym(OptimizerGym):
             scenario_seed: semente do RNG próprio do rollout. Cada decisão
                 sorteia um cenário hipotético independente do ambiente real;
                 todos os candidatos dessa decisão compartilham o mesmo cenário.
-            terminal_cost_mode: "0" força custo terminal 0.0; "model" carrega
-                o modelo linear e falha se o artefato estiver ausente ou
-                incompatível com alpha.
+            terminal_cost_mode: "0" força custo terminal 0.0; "linear" ou
+                "mlp" carregam o artefato correspondente e falham se estiver
+                ausente ou incompatível com alpha.
         """
         super().__init__(environment)
-        if terminal_cost_mode not in ("0", "model"):
+        if terminal_cost_mode not in _TERMINAL_COST_MODES:
             raise ValueError(
                 f"terminal_cost_mode inválido: '{terminal_cost_mode}'. "
-                "Opções: '0', 'model'"
+                f"Opções: {_TERMINAL_COST_MODES}"
             )
         self.base_optimizer_cls = base_optimizer_cls
         self.base_optimizer_kwargs = base_optimizer_kwargs or {}
@@ -108,52 +109,72 @@ class RolloutOptimizerGym(OptimizerGym):
             "terminal_cost_mode": jsonable_hyperparameter(self.terminal_cost_mode),
         }
 
-    def _load_terminal_cost_model(self):
-        """
-        Localiza o modelo linear treinado por scripts/fit_terminal_cost.py
-        (a partir de samples de scripts/collect_terminal_cost.py) para
-        (cenário, objetivo, base). Em modo "model", ausência ou
-        incompatibilidade de alpha levantam exceção.
-        """
+    def _terminal_cost_variant_keys(self) -> tuple[str, int, str]:
         from food_delivery_gym.main.optimizer import catalog
-        from food_delivery_gym.main.optimizer.terminal_cost.linear_model import (
-            LinearTerminalCostModel,
-            linear_model_path,
-        )
 
         scenario = FoodDeliveryGymEnv.SCENARIO_NAME
         objective = self.gym_env.get_reward_objective()
         base_key = catalog.base_variant_key_for_instance(
             self.base_optimizer_cls, self.base_optimizer_kwargs
         )
+        mode = self.terminal_cost_mode
         if scenario is None:
             raise ValueError(
-                "terminal_cost_mode='model' requer FoodDeliveryGymEnv.SCENARIO_NAME "
+                f"terminal_cost_mode={mode!r} requer FoodDeliveryGymEnv.SCENARIO_NAME "
                 "definido (chame set_scenario antes)."
             )
         if base_key is None:
             raise ValueError(
-                "terminal_cost_mode='model' não conseguiu identificar a base do "
+                f"terminal_cost_mode={mode!r} não conseguiu identificar a base do "
                 "rollout no catálogo (classe/cost_function)."
             )
+        return scenario, objective, base_key
 
-        path = linear_model_path(scenario, objective, base_key)
+    def _load_terminal_cost_model(self):
+        """
+        Localiza o artefato treinado (linear / mlp) para
+        (cenário, objetivo, base). Ausência ou alpha incompatível levantam
+        exceção.
+        """
+        from food_delivery_gym.main.optimizer.terminal_cost.linear_model import (
+            LinearTerminalCostModel,
+            linear_model_path,
+        )
+        from food_delivery_gym.main.optimizer.terminal_cost.mlp_model import (
+            MlpTerminalCostModel,
+            mlp_model_path,
+        )
+
+        scenario, objective, base_key = self._terminal_cost_variant_keys()
+        mode = self.terminal_cost_mode
+        if mode == "linear":
+            path = linear_model_path(scenario, objective, base_key)
+            loader = LinearTerminalCostModel.load
+            fit_hint = "scripts/fit_terminal_cost_linear.py"
+        elif mode == "mlp":
+            path = mlp_model_path(scenario, objective, base_key)
+            loader = MlpTerminalCostModel.load
+            fit_hint = "scripts/fit_terminal_cost_mlp.py"
+        else:
+            raise ValueError(f"terminal_cost_mode inesperado: {mode!r}")
+
         if not path.is_file():
             raise FileNotFoundError(
                 "Modelo de custo terminal não encontrado para "
-                f"scenario={scenario!r}, objective={objective}, base={base_key!r}.\n"
+                f"scenario={scenario!r}, objective={objective}, base={base_key!r}, "
+                f"mode={mode!r}.\n"
                 f"  Esperado: {path}\n"
                 "  Rode scripts/collect_terminal_cost.py e "
-                "scripts/fit_terminal_cost.py, ou use terminal=0."
+                f"{fit_hint}, ou use terminal=0."
             )
 
-        model = LinearTerminalCostModel.load(path)
+        model = loader(path)
         if abs(model.alpha - self.alpha) > 1e-9:
             raise ValueError(
                 "Modelo de custo terminal com alpha incompatível: "
                 f"modelo alpha={model.alpha}, rollout alpha={self.alpha} "
                 f"(scenario={scenario!r}, objective={objective}, base={base_key!r}, "
-                f"path={path})."
+                f"mode={mode!r}, path={path})."
             )
         return model
 
@@ -163,9 +184,8 @@ class RolloutOptimizerGym(OptimizerGym):
         partir do estado atual do clone, usado para compensar o truncamento
         do rollout em `self.horizon` passos.
 
-        Com terminal_cost_mode='0' retorna 0.0. Com 'model', usa a regressão
-        linear de scripts/fit_terminal_cost.py e falha se o artefato
-        estiver ausente ou incompatível.
+        Com terminal_cost_mode='0' retorna 0.0. Com 'linear' ou 'mlp', usa o
+        artefato correspondente e falha se estiver ausente ou incompatível.
         """
         if self.terminal_cost_mode == "0":
             return 0.0

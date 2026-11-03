@@ -33,6 +33,11 @@ def linear_model_path(scenario: str, objective: int, base_key: str, root: Path |
     return Path(root) / scenario / f"obj_{objective}" / base_key / "linear_model.npz"
 
 
+def linear_holdout_path(scenario: str, objective: int, base_key: str, root: Path | str | None = None) -> Path:
+    root = DEFAULT_ROOT if root is None else root
+    return Path(root) / scenario / f"obj_{objective}" / base_key / "linear_holdout.json"
+
+
 def samples_path(scenario: str, objective: int, base_key: str, root: Path | str | None = None) -> Path:
     root = DEFAULT_ROOT if root is None else root
     return Path(root) / scenario / f"obj_{objective}" / base_key / "samples.npz"

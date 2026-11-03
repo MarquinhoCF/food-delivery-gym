@@ -16,9 +16,7 @@ class MCTSDecisionBoard(Board):
     """
     Visualização pós-episódio das decisões do MonteCarloTreeSearchOptimizerGym.
 
-    Figura 1x2:
-      - esquerda: árvore explorada (raiz → ação → outcome → filho)
-      - direita: barras immediate_reward + α·continuation (= action_value)
+    Figura com a árvore explorada (raiz → ação → outcome → filho).
     """
 
     _NODE_W = 1.45
@@ -71,17 +69,13 @@ class MCTSDecisionBoard(Board):
         return self.decision_log[decision_idx]
 
     def _build_figure(self, decision: dict[str, Any]) -> Figure:
-        candidates = decision.get("candidates") or []
         tree = decision.get("tree") or {"actions": [], "visit_count": 0, "depth": 0}
-        n_cand = max(len(candidates), 1)
         leaf_slots = max(self._subtree_slots(tree), 1)
         tree_depth = max(self._tree_depth(tree), 1)
-        fig_w = max(14.0, 4.0 + tree_depth * 2.2)
-        fig_h = max(6.0, 2.5 + max(n_cand, leaf_slots) * 0.95)
+        fig_w = max(10.0, 2.5 + tree_depth * 2.2)
+        fig_h = max(6.0, 2.5 + leaf_slots * 0.95)
 
-        fig, (ax_tree, ax_bars) = plt.subplots(
-            1, 2, figsize=(fig_w, fig_h), gridspec_kw={"width_ratios": [2.4, 1.0]}
-        )
+        fig, ax_tree = plt.subplots(1, 1, figsize=(fig_w, fig_h))
         fig.suptitle(
             f"Decision {int(decision.get('decision_idx', 0)) + 1}  |  "
             f"order_id={decision.get('order_id')}  |  "
@@ -94,12 +88,6 @@ class MCTSDecisionBoard(Board):
         )
 
         self._draw_tree(ax_tree, decision, tree)
-        self._draw_action_bars(
-            ax_bars,
-            candidates,
-            decision.get("chosen_action"),
-            float(decision.get("alpha", 1.0)),
-        )
         fig.tight_layout()
         return fig
 
@@ -131,66 +119,6 @@ class MCTSDecisionBoard(Board):
                 # action + outcome + child
                 best = max(best, 2 + self._tree_depth(outcome.get("node")))
         return best
-
-    def _draw_action_bars(
-        self,
-        ax,
-        candidates: list[dict],
-        chosen_action: int | None,
-        alpha: float,
-    ) -> None:
-        if not candidates:
-            ax.set_title("No candidates")
-            ax.axis("off")
-            return
-
-        immediate = [c["immediate_reward"] for c in candidates]
-        continuation = [
-            alpha * float(c.get("continuation_value", 0.0)) for c in candidates
-        ]
-        action_values = [c["action_value"] for c in candidates]
-        labels = [
-            f"a={c['action']}\nid={c['driver_id']}\nn={c.get('action_visits', 0)}"
-            for c in candidates
-        ]
-        x = range(len(candidates))
-        width = 0.55
-
-        bars_imm = ax.bar(x, immediate, width, label="immediate_reward", color="#4C78A8")
-        bars_cont = ax.bar(
-            x,
-            continuation,
-            width,
-            bottom=immediate,
-            label=f"α·continuation (α={alpha:g})",
-            color="#F58518",
-        )
-
-        for i, (imm_bar, cont_bar, q) in enumerate(
-            zip(bars_imm, bars_cont, action_values)
-        ):
-            if candidates[i]["action"] == chosen_action:
-                for bar in (imm_bar, cont_bar):
-                    bar.set_edgecolor("black")
-                    bar.set_linewidth(2.5)
-                    bar.set_hatch("//")
-            top = imm_bar.get_height() + cont_bar.get_height()
-            ax.text(
-                imm_bar.get_x() + imm_bar.get_width() / 2,
-                top,
-                f"{q:.2f}",
-                ha="center",
-                va="bottom",
-                fontsize=8,
-            )
-
-        ax.set_xticks(list(x))
-        ax.set_xticklabels(labels, fontsize=8)
-        ax.set_ylabel("action_value components")
-        ax.set_title("Root action values (stacked)")
-        ax.axhline(0, color="gray", linewidth=0.8)
-        ax.legend(loc="best", fontsize=8)
-        ax.grid(axis="y", linestyle=":", alpha=0.5)
 
     def _draw_tree(self, ax, decision: dict, tree: dict) -> None:
         ax.set_title("MCTS explored tree (root → action → outcome → child)")

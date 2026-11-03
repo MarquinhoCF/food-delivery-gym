@@ -131,8 +131,8 @@ def parse_args() -> argparse.Namespace:
         choices=optimizer_catalog.TERMINAL_COST_MODES,
         default=optimizer_catalog.DEFAULT_ROLLOUT_TERMINAL,
         help=(
-            "Custo terminal: '0' força zero; 'model' exige o linear model "
-            f"(default: {optimizer_catalog.DEFAULT_ROLLOUT_TERMINAL})"
+            "Custo terminal: '0' força zero; 'linear'/'mlp' "
+            f"exigem o artefato correspondente (default: {optimizer_catalog.DEFAULT_ROLLOUT_TERMINAL})"
         ),
     )
     parser.add_argument(

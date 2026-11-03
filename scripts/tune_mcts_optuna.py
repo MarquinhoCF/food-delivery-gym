@@ -33,7 +33,7 @@ MAX_EXPANDED_ACTIONS = (2, 3, 4, 6, 8)
 FIXED_BASE = "lowest"
 FIXED_COST = "weighted_score"
 FIXED_ALPHA = 0.9
-FIXED_TERMINAL = "model"
+FIXED_TERMINAL = "linear"
 FIXED_EXPANSION_ORDER = "heuristic"
 
 COLLAPSE_REWARD = -80_000.0

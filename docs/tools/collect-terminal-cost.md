@@ -1,6 +1,6 @@
 # Script `collect_terminal_cost`
 
-Coleta o retorno restante da política de base do rollout e grava `samples.npz` por variante. O ajuste da regressão linear fica em [`fit_terminal_cost`](fit-terminal-cost.md).
+Coleta o retorno restante da política de base do rollout e grava `samples.npz` por variante. O ajuste da regressão linear fica em [`fit_terminal_cost_linear`](fit-terminal-cost-linear.md).
 
 ```bash
 python -m scripts.collect_terminal_cost [opções]
@@ -29,7 +29,7 @@ python -m scripts.collect_terminal_cost \
   --cost-functions weighted_score \
   --episodes 2000
 
-python -m scripts.fit_terminal_cost \
+python -m scripts.fit_terminal_cost_linear \
   --scenarios simple \
   --objectives 3 \
   --bases lowest \
@@ -43,6 +43,6 @@ data/terminal_cost/<scenario>/obj_<N>/<base_key>/
   samples.npz
 ```
 
-Depois de ajustar com `fit_terminal_cost` (gera `linear_model.npz`), use `terminal: model` no YAML de rollout ou inclua `terminal=model` na flag `--rollout` do `test_runner` / `run_batch_eval`.
+Depois de ajustar com `fit_terminal_cost_linear` (gera `linear_model.npz`), use `terminal: linear` no YAML de rollout ou inclua `terminal=linear` na flag `--rollout` do `test_runner` / `run_batch_eval`.
 
-Consulte também [fit_terminal_cost](fit-terminal-cost.md), [visualize_rollout_decisions](visualize-rollout-decisions.md) e [Otimizadores](../framework/optimizers.md).
+Consulte também [fit_terminal_cost_linear](fit-terminal-cost-linear.md), [fit_terminal_cost_mlp](fit-terminal-cost-mlp.md), [compare_terminal_cost](compare-terminal-cost.md), [visualize_rollout_decisions](visualize-rollout-decisions.md) e [Otimizadores](../framework/optimizers.md).
